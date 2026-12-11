@@ -1,0 +1,6 @@
+{
+  "name": "Basic Mobile Ping Tool",
+  "description": "A simple mobile-friendly network connectivity tool for checking IPv4 addresses and hostnames with genuine ICMP ping results explained in plain language.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

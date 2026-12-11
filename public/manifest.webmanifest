@@ -1,0 +1,27 @@
+{
+  "id": "/",
+  "name": "Basic Mobile Ping Tool",
+  "short_name": "Ping Tool",
+  "description": "Check network reachability with real ICMP ping results.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0F4C81",
+  "background_color": "#F6F8FA",
+  "categories": ["utilities", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
