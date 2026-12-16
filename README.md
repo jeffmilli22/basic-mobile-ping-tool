@@ -27,13 +27,12 @@ The Express server uses the host's native ping utility to send real ICMP echo re
 
 This project is an installable Progressive Web App (PWA), not a native App Store package. Deploy the frontend over HTTPS, then open its Vercel URL on your phone. On Android, use the browser's Install app option; on iPhone or iPad, open the URL in Safari and select Share > Add to Home Screen. The interface shell is cached for reopening offline, but ping tests still require a network connection.
 
-## Deploy the Vercel frontend and ICMP server
+## Deploy the app and ICMP server on Vercel
 
-Vercel serves the static PWA; it does not run this app's native ICMP process. Run the Express server on a separate Linux VPS that has `/usr/bin/ping` and permits outbound ICMP. Put the API server behind HTTPS (for example, `https://ping-api.example.com`).
+The `Dockerfile.vercel` packages the Vite PWA and Express API into one Vercel Container Runtime deployment. The container installs Linux `ping` and grants it the `CAP_NET_RAW` capability required for ICMP. Vercel's Container Runtime is currently in beta; the deployment must be checked with a real ping because the runtime or network may still deny outbound ICMP.
 
-1. Deploy this project to Vercel using the included `vercel.json`.
-2. In Vercel project settings, set `VITE_API_BASE_URL` to the ping server's HTTPS origin only (for example, `https://ping-api.example.com`, without `/api`), then redeploy.
-3. On the ping server, set `NODE_ENV=production`, `PORT` to the port used by your reverse proxy, and `CORS_ALLOWED_ORIGINS` to the exact Vercel origin (for example, `https://my-ping-app.vercel.app`). Multiple origins may be comma-separated.
-4. Confirm `https://ping-api.example.com/api/ping/capability` reports `"available": true`, and that the Vercel page can run a test.
+Deploy this repository to Vercel from GitHub as usual. The project is configured to select the Container Runtime instead of serving only the static `dist` directory. No `VITE_API_BASE_URL` is needed when the frontend and API share the deployment origin. After deployment, check `https://YOUR-APP.vercel.app/api/ping/capability` and run a test from the deployed site on the target device.
+
+If the capability endpoint reports `"available": false`, or real requests report that ICMP is restricted, the Vercel runtime does not permit ICMP in that environment. In that case, run the Express API on a Linux VPS that permits outbound ICMP, expose it over HTTPS, set `VITE_API_BASE_URL` to that API origin in Vercel, and set `CORS_ALLOWED_ORIGINS` on the API server to the exact Vercel site origin.
 
 Supabase is not needed for this ICMP service. Once the frontend is publicly deployed, use its HTTPS URL to create a QR code for your phone; a QR code pointing to `localhost` or a private Wi-Fi address will not work outside that network.

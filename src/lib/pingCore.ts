@@ -435,3 +435,40 @@ export function parseWindowsPingReply(stdout: string, sequence: number): PingRep
 
   return null;
 }
+
+/**
+ * Parses the per-request result lines from one Windows ping process.
+ */
+export function parseWindowsPingReplyLines(stdout: string, firstSequence = 1): PingReply[] {
+  const replies: PingReply[] = [];
+  let sequence = firstSequence;
+
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^Reply from\s/i.test(line)) {
+      replies.push(
+        parseWindowsPingReply(line, sequence) ?? {
+          sequence,
+          status: 'timeout',
+          rttMs: null,
+          ttl: null,
+          bytes: null,
+          message: 'Request timed out',
+        }
+      );
+      sequence += 1;
+    } else if (/^Request timed out\./i.test(line)) {
+      replies.push({
+        sequence,
+        status: 'timeout',
+        rttMs: null,
+        ttl: null,
+        bytes: null,
+        message: 'Request timed out',
+      });
+      sequence += 1;
+    }
+  }
+
+  return replies;
+}

@@ -12,7 +12,7 @@ import {
   calculatePacketStats,
   interpretPingResult,
   parseIputilsReply,
-  parseWindowsPingReply,
+  parseWindowsPingReplyLines,
   validateTarget,
   type IcmpCapability,
   type PingErrorCode,
@@ -99,9 +99,7 @@ function runSingleIcmpProbe(
 
     const familyFlag = family === 6 ? '-6' : '-4';
     // Never invoke a shell; the destination is a validated, resolved IP address.
-    const args = IS_WINDOWS
-      ? [familyFlag, '-n', '1', '-w', String(DEFAULT_TIMEOUT_SECONDS * 1000), resolvedIp]
-      : [familyFlag, '-n', '-c', '1', '-W', String(DEFAULT_TIMEOUT_SECONDS), '--', resolvedIp];
+    const args = [familyFlag, '-n', '-c', '1', '-W', String(DEFAULT_TIMEOUT_SECONDS), '--', resolvedIp];
 
     let child: ChildProcess;
     try {
@@ -211,9 +209,7 @@ function runSingleIcmpProbe(
         return;
       }
 
-      const parsed = IS_WINDOWS
-        ? parseWindowsPingReply(stdout, sequence)
-        : parseIputilsReply(stdout, sequence);
+      const parsed = parseIputilsReply(stdout, sequence);
       if (parsed) {
         finish({ reply: parsed });
         return;
@@ -229,6 +225,170 @@ function runSingleIcmpProbe(
           message: 'Request timed out',
         },
       });
+    });
+  });
+}
+
+function runWindowsIcmpBatch(
+  resolvedIp: string,
+  family: 4 | 6,
+  totalCount: number,
+  signal: AbortSignal,
+  onReply: (reply: PingReply) => void
+): Promise<SingleProbeOutcome> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve({ cancelled: true });
+      return;
+    }
+
+    const familyFlag = family === 6 ? '-6' : '-4';
+    const args = [
+      familyFlag,
+      '-n',
+      String(totalCount),
+      '-w',
+      String(DEFAULT_TIMEOUT_SECONDS * 1000),
+      resolvedIp,
+    ];
+
+    let child: ChildProcess;
+    try {
+      child = spawn(PING_BINARY_PATH, args, {
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      resolve({
+        fatalCode: 'ICMP_UNAVAILABLE',
+        fatalMessage: 'ICMP ping functionality is not available on this device or environment.',
+        fatalGuidance: 'The operating system did not allow starting an ICMP echo request.',
+      });
+      return;
+    }
+
+    let stdout = '';
+    let stderr = '';
+    let lineBuffer = '';
+    let nextSequence = 1;
+    let settled = false;
+
+    const emitTimeouts = () => {
+      while (nextSequence <= totalCount) {
+        onReply({
+          sequence: nextSequence,
+          status: 'timeout',
+          rttMs: null,
+          ttl: null,
+          bytes: null,
+          message: 'Request timed out',
+        });
+        nextSequence += 1;
+      }
+    };
+
+    const consumeLine = (line: string) => {
+      if (nextSequence > totalCount) return;
+      const parsed = parseWindowsPingReplyLines(line, nextSequence);
+      for (const reply of parsed) {
+        onReply(reply);
+        nextSequence += 1;
+      }
+    };
+
+    const finish = (outcome: SingleProbeOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      signal.removeEventListener('abort', onAbort);
+      resolve(outcome);
+    };
+
+    const killChild = () => {
+      if (!child.killed) {
+        child.kill('SIGTERM');
+        setTimeout(() => {
+          if (!child.killed) {
+            child.kill('SIGKILL');
+          }
+        }, 300).unref();
+      }
+    };
+
+    const onAbort = () => {
+      killChild();
+      finish({ cancelled: true });
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    const watchdog = setTimeout(() => {
+      killChild();
+      emitTimeouts();
+      finish({});
+    }, (DEFAULT_TIMEOUT_SECONDS * totalCount + 2) * 1000);
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const data = chunk.toString('utf8');
+      if (stdout.length < 4096) {
+        stdout += data;
+      }
+      lineBuffer += data;
+      const lines = lineBuffer.split(/\r?\n/);
+      lineBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        consumeLine(line);
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < 2048) {
+        stderr += chunk.toString('utf8');
+      }
+    });
+
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EPERM') {
+        finish({
+          fatalCode: 'ICMP_UNAVAILABLE',
+          fatalMessage: 'ICMP ping functionality is not available in this environment.',
+          fatalGuidance: 'The required system ping capability is missing or restricted.',
+        });
+        return;
+      }
+      finish({
+        fatalCode: 'INTERNAL_ERROR',
+        fatalMessage: 'The ping request could not be completed.',
+        fatalGuidance: 'Please try again in a moment.',
+      });
+    });
+
+    child.on('close', () => {
+      if (lineBuffer.trim()) {
+        consumeLine(lineBuffer);
+      }
+
+      const combined = `${stdout}\n${stderr}`;
+      if (/operation not permitted|permission denied|socket:\s*permission/i.test(combined)) {
+        finish({
+          fatalCode: 'ICMP_UNAVAILABLE',
+          fatalMessage: 'ICMP ping requests are blocked by system permissions.',
+          fatalGuidance: 'This environment does not permit sending raw or datagram ICMP packets.',
+        });
+        return;
+      }
+
+      if (/network is unreachable|cannot assign requested address|no route to host/i.test(combined)) {
+        finish({
+          fatalCode: 'NETWORK_UNAVAILABLE',
+          fatalMessage: 'The network is currently unreachable.',
+          fatalGuidance: 'Check your Wi-Fi or mobile data connection and select Test Again.',
+        });
+        return;
+      }
+
+      emitTimeouts();
+      finish({});
     });
   });
 }
@@ -249,6 +409,41 @@ function delayWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
     };
     signal.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+async function runIcmpProbes(
+  resolvedIp: string,
+  family: 4 | 6,
+  totalCount: number,
+  signal: AbortSignal,
+  onReply: (reply: PingReply) => void
+): Promise<SingleProbeOutcome> {
+  if (IS_WINDOWS) {
+    return runWindowsIcmpBatch(resolvedIp, family, totalCount, signal, onReply);
+  }
+
+  for (let sequence = 1; sequence <= totalCount; sequence += 1) {
+    if (signal.aborted) {
+      return { cancelled: true };
+    }
+
+    const outcome = await runSingleIcmpProbe(resolvedIp, family, sequence, signal);
+    if (outcome.cancelled || outcome.fatalCode) {
+      return outcome;
+    }
+    if (outcome.reply) {
+      onReply(outcome.reply);
+    }
+
+    if (sequence < totalCount) {
+      const shouldContinue = await delayWithAbort(INTER_PACKET_DELAY_MS, signal);
+      if (!shouldContinue) {
+        return { cancelled: true };
+      }
+    }
+  }
+
+  return {};
 }
 
 function writeNdjson(res: express.Response, event: PingStreamEvent): void {
@@ -499,43 +694,35 @@ async function startServer() {
         startedAt: new Date().toISOString(),
       });
 
-      for (let seq = 1; seq <= totalCount; seq += 1) {
-        if (controller.signal.aborted) {
-          break;
-        }
-
-        const outcome = await runSingleIcmpProbe(resolvedIp, addressFamily, seq, controller.signal);
-        if (outcome.cancelled) {
-          break;
-        }
-
-        if (outcome.fatalCode) {
-          writeNdjson(res, {
-            type: 'error',
-            errorCode: outcome.fatalCode,
-            message: outcome.fatalMessage ?? 'The ping test could not be completed.',
-            guidance: outcome.fatalGuidance,
-            target: normalized,
-            resolvedIp,
-          });
-          res.end();
-          return;
-        }
-
-        if (outcome.reply) {
-          replies.push(outcome.reply);
+      const outcome = await runIcmpProbes(
+        resolvedIp,
+        addressFamily,
+        totalCount,
+        controller.signal,
+        (reply) => {
+          replies.push(reply);
           writeNdjson(res, {
             type: 'reply',
-            reply: outcome.reply,
+            reply,
           });
         }
+      );
 
-        if (seq < totalCount) {
-          const shouldContinue = await delayWithAbort(INTER_PACKET_DELAY_MS, controller.signal);
-          if (!shouldContinue) {
-            break;
-          }
-        }
+      if (outcome.cancelled) {
+        return;
+      }
+
+      if (outcome.fatalCode) {
+        writeNdjson(res, {
+          type: 'error',
+          errorCode: outcome.fatalCode,
+          message: outcome.fatalMessage ?? 'The ping test could not be completed.',
+          guidance: outcome.fatalGuidance,
+          target: normalized,
+          resolvedIp,
+        });
+        res.end();
+        return;
       }
 
       if (!controller.signal.aborted) {

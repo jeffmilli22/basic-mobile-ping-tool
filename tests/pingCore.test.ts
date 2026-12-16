@@ -16,6 +16,7 @@ import {
   interpretPingResult,
   parseIputilsReply,
   parseWindowsPingReply,
+  parseWindowsPingReplyLines,
   validateTarget,
   type PingReply,
 } from '../src/lib/pingCore.ts';
@@ -141,6 +142,31 @@ runCase('Windows ping reply parsing extracts metrics and ignores timeouts', () =
   const fastReply = parseWindowsPingReply('Reply from 8.8.8.8: bytes=32 time<1ms TTL=118\r\n', 2);
   assert.equal(fastReply?.rttMs, 1);
   assert.equal(parseWindowsPingReply('Request timed out.\r\n', 1), null);
+});
+
+runCase('Windows ping batch parsing preserves replies and timeout sequence numbers', () => {
+  const replies = parseWindowsPingReplyLines(
+    [
+      'Pinging 8.8.8.8 with 32 bytes of data:',
+      'Reply from 8.8.8.8: bytes=32 time=17ms TTL=118',
+      'Request timed out.',
+      'Reply from 8.8.8.8: bytes=32 time<1ms TTL=118',
+      'Request timed out.',
+      '',
+    ].join('\r\n')
+  );
+
+  assert.deepEqual(
+    replies.map(({ sequence, status }) => ({ sequence, status })),
+    [
+      { sequence: 1, status: 'reply' },
+      { sequence: 2, status: 'timeout' },
+      { sequence: 3, status: 'reply' },
+      { sequence: 4, status: 'timeout' },
+    ]
+  );
+  assert.equal(replies[0].rttMs, 17);
+  assert.equal(replies[2].rttMs, 1);
 });
 
 runCase('TC-006: Unresponsive destination reports No response with firewall caveat', () => {
